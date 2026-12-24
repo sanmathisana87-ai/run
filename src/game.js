@@ -1,0 +1,472 @@
+import { sound } from './audio.js';
+import { LEVELS } from './levels.js';
+import { ParticleSystem } from './particles.js';
+import { Player } from './player.js';
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const STATE = {
+  MENU: 'MENU',
+  PLAYING: 'PLAYING',
+  PAUSED: 'PAUSED',
+  LEVEL_COMPLETE: 'LEVEL_COMPLETE',
+  GAME_OVER: 'GAME_OVER',
+  VICTORY: 'VICTORY',
+};
+
+class Game {
+  constructor() {
+    this.state = STATE.MENU;
+    this.levelIndex = 0;
+    this.score = 0;
+    this.dropletsCollected = 0;
+    this.combo = 0;
+    this.timeLeft = 60;
+    this.maxTime = 60;
+    this.shakeTime = 0;
+    this.globalTime = 0;
+
+    this.particles = new ParticleSystem();
+    this.player = new Player(80, 400);
+    this.camera = { x: 0, y: 0 };
+
+    this.keys = {};
+    this.justPressed = {};
+    this.bindInput();
+
+    this.loadLevel(0);
+    this.lastTime = performance.now();
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  bindInput() {
+    window.addEventListener('keydown', (e) => {
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+        e.preventDefault();
+      }
+      if (!this.keys[e.code]) {
+        this.justPressed[e.code] = true;
+      }
+      this.keys[e.code] = true;
+
+      if (e.code === 'KeyM') {
+        sound.toggleMute();
+      }
+      if (e.code === 'KeyP' || e.code === 'Escape') {
+        if (this.state === STATE.PLAYING) this.state = STATE.PAUSED;
+        else if (this.state === STATE.PAUSED) this.state = STATE.PLAYING;
+      }
+      if (e.code === 'KeyR' && (this.state === STATE.PLAYING || this.state === STATE.GAME_OVER)) {
+        this.loadLevel(this.levelIndex);
+        this.state = STATE.PLAYING;
+      }
+      if (e.code === 'Enter' || e.code === 'Space') {
+        if (this.state === STATE.MENU) {
+          sound.init();
+          this.score = 0;
+          this.loadLevel(0);
+          this.state = STATE.PLAYING;
+        } else if (this.state === STATE.LEVEL_COMPLETE) {
+          if (this.levelIndex + 1 < LEVELS.length) {
+            this.loadLevel(this.levelIndex + 1);
+            this.state = STATE.PLAYING;
+          } else {
+            this.state = STATE.VICTORY;
+          }
+        } else if (this.state === STATE.GAME_OVER || this.state === STATE.VICTORY) {
+          this.score = 0;
+          this.loadLevel(0);
+          this.state = STATE.PLAYING;
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.keys[e.code] = false;
+    });
+  }
+
+  loadLevel(index) {
+    this.levelIndex = index;
+    const template = LEVELS[index];
+    // Deep clone mutable level objects
+    this.level = {
+      ...template,
+      platforms: template.platforms.map((p) => ({
+        ...p,
+        vx: p.type === 'moving' ? p.speed : 0,
+        vibrate: 0,
+      })),
+      droplets: template.droplets.map((d) => ({ ...d, collected: false })),
+      checkpoints: template.checkpoints.map((c) => ({ ...c, active: false })),
+    };
+
+    this.timeLeft = template.timeLimit;
+    this.maxTime = template.timeLimit;
+    this.dropletsCollected = 0;
+    this.combo = 0;
+    this.player = new Player(template.spawn.x, template.spawn.y);
+    this.particles = new ParticleSystem();
+    this.camera.x = 0;
+    this.camera.y = 0;
+  }
+
+  getInput() {
+    return {
+      left: this.keys['KeyA'] || this.keys['ArrowLeft'],
+      right: this.keys['KeyD'] || this.keys['ArrowRight'],
+      jumpHeld: this.keys['KeyW'] || this.keys['ArrowUp'] || this.keys['Space'],
+      jumpPressed: this.justPressed['KeyW'] || this.justPressed['ArrowUp'] || this.justPressed['Space'],
+      dashPressed: this.justPressed['ShiftLeft'] || this.justPressed['ShiftRight'] || this.justPressed['KeyX'],
+    };
+  }
+
+  loop(now) {
+    const dt = Math.min(0.033, (now - this.lastTime) / 1000);
+    this.lastTime = now;
+    this.globalTime += dt;
+
+    if (this.state === STATE.PLAYING) {
+      this.update(dt);
+    }
+    this.render();
+    this.justPressed = {};
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  update(dt) {
+    if (this.shakeTime > 0) this.shakeTime -= dt;
+
+    // Clepsydra water-clock countdown
+    this.timeLeft -= dt;
+    if (this.timeLeft <= 0) {
+      this.timeLeft = 0;
+      sound.playHit();
+      this.state = STATE.GAME_OVER;
+      return;
+    }
+
+    // Update moving platforms & string vibrations
+    for (const plat of this.level.platforms) {
+      if (plat.type === 'moving') {
+        plat.x += plat.vx * dt;
+        if (plat.x >= plat.endX) {
+          plat.x = plat.endX;
+          plat.vx = -plat.speed;
+        } else if (plat.x <= plat.startX) {
+          plat.x = plat.startX;
+          plat.vx = plat.speed;
+        }
+      }
+      if (plat.vibrate > 0) {
+        plat.vibrate = Math.max(0, plat.vibrate - dt * 2.5);
+      }
+    }
+
+    const input = this.getInput();
+    this.player.update(dt, input, this.level, this.particles);
+    this.particles.update(dt);
+
+    // Fall out of bounds
+    if (this.player.y > this.level.height + 60) {
+      this.respawnPlayer();
+    }
+
+    // Hazards
+    for (const h of this.level.hazards) {
+      if (this.player.invulnTimer <= 0 && this.player.intersects(h)) {
+        this.respawnPlayer();
+        break;
+      }
+    }
+
+    // Checkpoints (Tuning Pegs)
+    for (const cp of this.level.checkpoints) {
+      if (!cp.active && Math.hypot(this.player.x - cp.x, this.player.y - cp.y) < 42) {
+        cp.active = true;
+        this.player.spawnX = cp.x;
+        this.player.spawnY = cp.y - 10;
+        sound.playPluck(5, 0.4, 0.18);
+        this.particles.emitRing(cp.x + 12, cp.y + 12, '#6be4ff', 42);
+      }
+    }
+
+    // Droplets
+    for (const d of this.level.droplets) {
+      if (d.collected) continue;
+      const dx = this.player.x + this.player.w / 2 - d.x;
+      const dy = this.player.y + this.player.h / 2 - d.y;
+      if (Math.hypot(dx, dy) < 26) {
+        d.collected = true;
+        this.dropletsCollected++;
+        this.combo++;
+        this.score += 100 + this.combo * 25;
+        this.timeLeft = Math.min(this.maxTime, this.timeLeft + 4.5);
+        sound.playDroplet(this.combo);
+        this.particles.emit(d.x, d.y, 12, { color: '#6be4ff', speedMin: 30, speedMax: 120 });
+      }
+    }
+
+    // Goal (Grand Clepsydra)
+    if (this.player.intersects(this.level.goal)) {
+      this.score += Math.round(this.timeLeft * 20);
+      sound.playLevelComplete();
+      this.state = STATE.LEVEL_COMPLETE;
+    }
+
+    // Smooth camera follow
+    const targetCamX = Math.max(
+      0,
+      Math.min(this.level.width - canvas.width, this.player.x + this.player.w / 2 - canvas.width * 0.42)
+    );
+    const targetCamY = Math.max(
+      0,
+      Math.min(this.level.height - canvas.height, this.player.y + this.player.h / 2 - canvas.height * 0.55)
+    );
+    this.camera.x += (targetCamX - this.camera.x) * Math.min(1, dt * 8);
+    this.camera.y += (targetCamY - this.camera.y) * Math.min(1, dt * 8);
+  }
+
+  respawnPlayer() {
+    sound.playHit();
+    this.shakeTime = 0.22;
+    this.combo = 0;
+    this.timeLeft = Math.max(0, this.timeLeft - 4);
+    this.particles.emit(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 16, {
+      color: '#ff6b6b',
+    });
+    this.player.reset();
+    this.player.invulnTimer = 1.1;
+    if (this.timeLeft <= 0) {
+      this.state = STATE.GAME_OVER;
+    }
+  }
+
+  render() {
+    // Background
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    bgGrad.addColorStop(0, '#18120e');
+    bgGrad.addColorStop(1, '#261b14');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Subtle acoustic soundhole in background
+    ctx.save();
+    ctx.strokeStyle = 'rgba(226, 180, 107, 0.06)';
+    ctx.lineWidth = 3;
+    for (let r = 90; r <= 240; r += 50) {
+      ctx.beginPath();
+      ctx.arc(canvas.width * 0.5, canvas.height * 0.55, r + Math.sin(this.globalTime * 1.5) * 4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.save();
+    let sx = 0;
+    let sy = 0;
+    if (this.shakeTime > 0) {
+      sx = (Math.random() - 0.5) * 8;
+      sy = (Math.random() - 0.5) * 8;
+    }
+    ctx.translate(-Math.round(this.camera.x + sx), -Math.round(this.camera.y + sy));
+
+    this.drawLevel();
+    this.player.draw(ctx);
+    this.particles.draw(ctx);
+
+    ctx.restore();
+
+    this.drawHUD();
+
+    if (this.state === STATE.MENU) {
+      this.drawOverlay(
+        'SOUNDBOARD FRET CLEPSYDRA',
+        'A musical-horological 2D platformer',
+        'Press ENTER or SPACE to Start'
+      );
+    } else if (this.state === STATE.PAUSED) {
+      this.drawOverlay('PAUSED', 'Take a breath between measures', 'Press P or ESC to Resume');
+    } else if (this.state === STATE.LEVEL_COMPLETE) {
+      const isLast = this.levelIndex + 1 >= LEVELS.length;
+      this.drawOverlay(
+        'MEASURE COMPLETE',
+        `Score: ${this.score}  •  Droplets: ${this.dropletsCollected}/${this.level.droplets.length}`,
+        isLast ? 'Press ENTER for Finale' : 'Press ENTER for Next Level'
+      );
+    } else if (this.state === STATE.GAME_OVER) {
+      this.drawOverlay('THE CLEPSYDRA RAN DRY', `Final Score: ${this.score}`, 'Press ENTER or R to Retry');
+    } else if (this.state === STATE.VICTORY) {
+      this.drawOverlay(
+        'HARMONY RESTORED!',
+        `You mastered all 3 movements! Final Score: ${this.score}`,
+        'Press ENTER to Play Again'
+      );
+    }
+  }
+
+  drawLevel() {
+    // Platforms
+    for (const p of this.level.platforms) {
+      if (p.type === 'string') {
+        const amp = p.vibrate * 7;
+        ctx.strokeStyle = '#f2c166';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        const midX = p.x + p.w / 2;
+        const offset = Math.sin(this.globalTime * 48) * amp;
+        ctx.quadraticCurveTo(midX, p.y + offset, p.x + p.w, p.y);
+        ctx.stroke();
+
+        // String pegs
+        ctx.fillStyle = '#c89b54';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.arc(p.x + p.w, p.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
+
+      if (p.type === 'fret' || p.type === 'moving') {
+        ctx.fillStyle = p.type === 'moving' ? '#4f6d7a' : '#7a5c38';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.fillStyle = '#e2b46b';
+        ctx.fillRect(p.x, p.y, p.w, 4);
+        // Fretwire notches
+        ctx.fillStyle = 'rgba(255, 240, 210, 0.25)';
+        for (let fx = p.x + 16; fx < p.x + p.w - 8; fx += 28) {
+          ctx.fillRect(fx, p.y + 4, 2, p.h - 4);
+        }
+      } else {
+        // Spruce wood soundboard
+        ctx.fillStyle = '#4a3222';
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.fillStyle = '#8b5e3c';
+        ctx.fillRect(p.x, p.y, p.w, 6);
+      }
+    }
+
+    // Hazards (Dissonant brass spikes)
+    ctx.fillStyle = '#e05a47';
+    for (const h of this.level.hazards) {
+      const spikes = Math.floor(h.w / 12);
+      for (let i = 0; i < spikes; i++) {
+        const sx = h.x + i * 12;
+        ctx.beginPath();
+        ctx.moveTo(sx, h.y + h.h);
+        ctx.lineTo(sx + 6, h.y);
+        ctx.lineTo(sx + 12, h.y + h.h);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Checkpoints (Tuning Pegs)
+    for (const cp of this.level.checkpoints) {
+      ctx.fillStyle = cp.active ? '#6be4ff' : '#8a7968';
+      ctx.fillRect(cp.x + 10, cp.y, 4, 44);
+      ctx.beginPath();
+      ctx.arc(cp.x + 12, cp.y, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Droplets
+    for (const d of this.level.droplets) {
+      if (d.collected) continue;
+      const bob = Math.sin(this.globalTime * 4 + d.x * 0.05) * 4;
+      ctx.fillStyle = '#6be4ff';
+      ctx.beginPath();
+      ctx.arc(d.x, d.y + bob, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(d.x - 2, d.y + bob - 2, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Goal (Grand Clepsydra)
+    const g = this.level.goal;
+    ctx.save();
+    ctx.translate(g.x + g.w / 2, g.y + g.h / 2);
+    ctx.strokeStyle = '#f2c166';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-16, -26);
+    ctx.lineTo(16, -26);
+    ctx.lineTo(4, 0);
+    ctx.lineTo(16, 26);
+    ctx.lineTo(-16, 26);
+    ctx.lineTo(-4, 0);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(107, 228, 255, 0.55)';
+    ctx.beginPath();
+    ctx.arc(0, 12, 8 + Math.sin(this.globalTime * 5) * 1.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  drawHUD() {
+    ctx.fillStyle = 'rgba(18, 14, 11, 0.72)';
+    ctx.fillRect(14, 12, 300, 56);
+    ctx.strokeStyle = '#5a432c';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(14, 12, 300, 56);
+
+    ctx.fillStyle = '#e8dcc8';
+    ctx.font = 'bold 14px Segoe UI, sans-serif';
+    ctx.fillText(this.level.name, 26, 32);
+
+    ctx.fillStyle = '#b8a68e';
+    ctx.font = '13px Segoe UI, sans-serif';
+    ctx.fillText(
+      `Score: ${this.score}   •   Droplets: ${this.dropletsCollected}/${this.level.droplets.length}`,
+      26,
+      54
+    );
+
+    // Clepsydra Water-Clock Gauge
+    const barW = 210;
+    const barX = canvas.width - barW - 20;
+    const barY = 20;
+    const ratio = Math.max(0, Math.min(1, this.timeLeft / this.maxTime));
+
+    ctx.fillStyle = 'rgba(18, 14, 11, 0.75)';
+    ctx.fillRect(barX - 8, barY - 8, barW + 16, 42);
+    ctx.strokeStyle = '#5a432c';
+    ctx.strokeRect(barX - 8, barY - 8, barW + 16, 42);
+
+    ctx.fillStyle = '#2a221c';
+    ctx.fillRect(barX, barY + 12, barW, 12);
+
+    ctx.fillStyle = ratio < 0.25 ? '#ff6b6b' : '#6be4ff';
+    ctx.fillRect(barX, barY + 12, barW * ratio, 12);
+
+    ctx.fillStyle = '#e8dcc8';
+    ctx.font = 'bold 12px Segoe UI, sans-serif';
+    ctx.fillText(`CLEPSYDRA: ${this.timeLeft.toFixed(1)}s`, barX, barY + 6);
+  }
+
+  drawOverlay(title, subtitle, prompt) {
+    ctx.fillStyle = 'rgba(10, 8, 6, 0.78)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f2c166';
+    ctx.font = 'bold 38px Segoe UI, sans-serif';
+    ctx.fillText(title, canvas.width / 2, canvas.height / 2 - 36);
+
+    ctx.fillStyle = '#e8dcc8';
+    ctx.font = '18px Segoe UI, sans-serif';
+    ctx.fillText(subtitle, canvas.width / 2, canvas.height / 2 + 8);
+
+    ctx.fillStyle = '#6be4ff';
+    ctx.font = 'bold 16px Segoe UI, sans-serif';
+    ctx.fillText(prompt, canvas.width / 2, canvas.height / 2 + 54);
+    ctx.textAlign = 'left';
+  }
+}
+
+new Game();
