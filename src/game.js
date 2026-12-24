@@ -87,6 +87,54 @@ class Game {
     window.addEventListener('keyup', (e) => {
       this.keys[e.code] = false;
     });
+
+    canvas.addEventListener('mousedown', (e) => {
+      if (this.state !== STATE.PLAYING) return;
+      sound.init();
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      const worldX = (e.clientX - rect.left) * scaleX + this.camera.x;
+      const worldY = (e.clientY - rect.top) * scaleY + this.camera.y;
+      this.interactAt(worldX, worldY);
+    });
+  }
+
+  interactAt(wx, wy) {
+    // Pluck vibrating strings or toggle moving fret bridges
+    for (const plat of this.level.platforms) {
+      if (plat.type === 'string') {
+        if (wx >= plat.x - 10 && wx <= plat.x + plat.w + 10 && Math.abs(wy - plat.y) <= 22) {
+          plat.vibrate = 1.0;
+          sound.playStringBounce(plat.noteIndex ?? 4);
+          this.particles.emitRing(wx, plat.y, '#f2c166', 48);
+          this.particles.emit(wx, plat.y, 8, { color: '#f2c166', speedMin: 30, speedMax: 110 });
+          return;
+        }
+      } else if (plat.type === 'moving') {
+        if (wx >= plat.x && wx <= plat.x + plat.w && wy >= plat.y - 8 && wy <= plat.y + plat.h + 8) {
+          plat.vx = -plat.vx;
+          sound.playPluck(1, 0.25, 0.14);
+          this.particles.emitRing(wx, plat.y + plat.h / 2, '#6be4ff', 36);
+          return;
+        }
+      }
+    }
+
+    // Tap glass vessels for a resonant chime
+    if (this.level.props) {
+      for (const prop of this.level.props) {
+        if (prop.type === 'vessel') {
+          const w = prop.w || 26;
+          const h = prop.h || 38;
+          if (wx >= prop.x - 6 && wx <= prop.x + w + 6 && wy >= prop.y - 6 && wy <= prop.y + h + 6) {
+            sound.playDroplet(3);
+            this.particles.emit(prop.x + w / 2, prop.y + h / 2, 10, { color: '#6be4ff' });
+            return;
+          }
+        }
+      }
+    }
   }
 
   loadLevel(index) {
