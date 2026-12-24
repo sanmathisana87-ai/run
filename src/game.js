@@ -118,6 +118,14 @@ class Game {
           this.particles.emitRing(wx, plat.y + plat.h / 2, '#6be4ff', 36);
           return;
         }
+      } else if (plat.type === 'fret') {
+        if (wx >= plat.x && wx <= plat.x + plat.w && wy >= plat.y - 8 && wy <= plat.y + plat.h + 8) {
+          plat.siphonMode = (plat.siphonMode + 1) % 3;
+          sound.playPluck(plat.siphonMode + 2, 0.3, 0.16);
+          const ringColor = plat.siphonMode === 1 ? '#f2c166' : plat.siphonMode === 2 ? '#ff8a65' : '#6be4ff';
+          this.particles.emitRing(wx, plat.y + plat.h / 2, ringColor, 42);
+          return;
+        }
       }
     }
 
@@ -152,6 +160,7 @@ class Game {
         ...p,
         vx: p.type === 'moving' ? p.speed : 0,
         vibrate: 0,
+        siphonMode: p.type === 'fret' ? 0 : undefined, // 0: normal, 1: restricted (0.5x), 2: boosted (2x)
       })),
       droplets: template.droplets.map((d) => ({ ...d, collected: false })),
       checkpoints: template.checkpoints.map((c) => ({ ...c, active: false })),
@@ -199,8 +208,9 @@ class Game {
     if (this.shakeTime > 0) this.shakeTime -= dt;
     this.environment.update(dt);
 
-    // Clepsydra water-clock countdown
-    this.timeLeft -= dt;
+    // Clepsydra water-clock countdown (modulated by active fret siphon controls)
+    const flowMultiplier = this.getSiphonFlowMultiplier();
+    this.timeLeft -= dt * (flowMultiplier < 1 ? 0.85 : flowMultiplier > 1 ? 1.15 : 1);
     if (this.timeLeft <= 0) {
       this.timeLeft = 0;
       sound.playHit();
@@ -233,11 +243,11 @@ class Game {
     if (this.level.props) {
       for (const prop of this.level.props) {
         if (prop.type === 'vessel') {
-          prop.fill -= prop.dripRate * dt;
+          prop.fill -= prop.dripRate * flowMultiplier * dt;
           if (prop.fill <= 0.05) {
             prop.fill = 1.0; // Auto-refill cycle
           }
-          prop.dripTimer += dt * (prop.dripRate * 25);
+          prop.dripTimer += dt * (prop.dripRate * flowMultiplier * 25);
           if (prop.dripTimer >= 1) {
             prop.dripTimer = 0;
             const w = prop.w || 26;
@@ -315,6 +325,17 @@ class Game {
     );
     this.camera.x += (targetCamX - this.camera.x) * Math.min(1, dt * 8);
     this.camera.y += (targetCamY - this.camera.y) * Math.min(1, dt * 8);
+  }
+
+  getSiphonFlowMultiplier() {
+    let mult = 1.0;
+    for (const p of this.level.platforms) {
+      if (p.type === 'fret') {
+        if (p.siphonMode === 1) mult *= 0.5;
+        else if (p.siphonMode === 2) mult *= 2.0;
+      }
+    }
+    return mult;
   }
 
   respawnPlayer() {
@@ -418,6 +439,14 @@ class Game {
         ctx.fillStyle = 'rgba(255, 240, 210, 0.25)';
         for (let fx = p.x + 16; fx < p.x + p.w - 8; fx += 28) {
           ctx.fillRect(fx, p.y + 4, 2, p.h - 4);
+        }
+        // Siphon fret-control indicator pin
+        if (p.type === 'fret') {
+          const pinColor = p.siphonMode === 1 ? '#f2c166' : p.siphonMode === 2 ? '#ff8a65' : '#6be4ff';
+          ctx.fillStyle = pinColor;
+          ctx.beginPath();
+          ctx.arc(p.x + p.w / 2, p.y + p.h / 2 + 2, 4, 0, Math.PI * 2);
+          ctx.fill();
         }
       } else {
         // Spruce wood soundboard
