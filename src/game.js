@@ -128,7 +128,12 @@ class Game {
           const w = prop.w || 26;
           const h = prop.h || 38;
           if (wx >= prop.x - 6 && wx <= prop.x + w + 6 && wy >= prop.y - 6 && wy <= prop.y + h + 6) {
-            sound.playDroplet(3);
+            // Cycle drip rate: Slow (0.025) -> Medium (0.06) -> Fast (0.12)
+            if (prop.dripRate < 0.04) prop.dripRate = 0.06;
+            else if (prop.dripRate < 0.09) prop.dripRate = 0.12;
+            else prop.dripRate = 0.025;
+            prop.fill = Math.min(1.0, prop.fill + 0.2);
+            sound.playDroplet(Math.round(prop.dripRate * 40));
             this.particles.emit(prop.x + w / 2, prop.y + h / 2, 10, { color: '#6be4ff' });
             return;
           }
@@ -150,6 +155,11 @@ class Game {
       })),
       droplets: template.droplets.map((d) => ({ ...d, collected: false })),
       checkpoints: template.checkpoints.map((c) => ({ ...c, active: false })),
+      props: (template.props || []).map((p) =>
+        p.type === 'vessel'
+          ? { ...p, fill: p.fill ?? 0.85, dripRate: p.dripRate ?? 0.04, dripTimer: 0 }
+          : { ...p }
+      ),
     };
 
     this.timeLeft = template.timeLimit;
@@ -218,6 +228,34 @@ class Game {
     const input = this.getInput();
     this.player.update(dt, input, this.level, this.particles);
     this.particles.update(dt);
+
+    // Update Clepsydra water vessels (continuously changing water levels & drips)
+    if (this.level.props) {
+      for (const prop of this.level.props) {
+        if (prop.type === 'vessel') {
+          prop.fill -= prop.dripRate * dt;
+          if (prop.fill <= 0.05) {
+            prop.fill = 1.0; // Auto-refill cycle
+          }
+          prop.dripTimer += dt * (prop.dripRate * 25);
+          if (prop.dripTimer >= 1) {
+            prop.dripTimer = 0;
+            const w = prop.w || 26;
+            const h = prop.h || 38;
+            this.particles.emit(prop.x + w / 2, prop.y + h + 2, 1, {
+              color: '#6be4ff',
+              speedMin: 10,
+              speedMax: 30,
+              sizeMin: 2,
+              sizeMax: 3,
+              gravity: 300,
+              angleMin: Math.PI * 0.4,
+              angleMax: Math.PI * 0.6,
+            });
+          }
+        }
+      }
+    }
 
     // Fall out of bounds
     if (this.player.y > this.level.height + 60) {

@@ -119,12 +119,21 @@ export class WorkshopEnvironment {
     ctx.fillRect(w * 0.3, 0, w * 0.4, 8);
     ctx.strokeRect(w * 0.3, 0, w * 0.4, 8);
 
-    // Glowing liquid inside
-    const wave = Math.sin(globalTime * 2.5 + x * 0.05) * 2;
-    ctx.fillStyle = 'rgba(107, 228, 255, 0.45)';
+    // Glowing liquid inside (reflects live Clepsydra water level)
+    const fill = prop.fill !== undefined ? prop.fill : 0.7;
+    const maxLiquidH = h - 14;
+    const liquidH = Math.max(2, maxLiquidH * fill);
+    const liquidTop = h - 3 - liquidH;
+    const wave = Math.sin(globalTime * 2.5 + x * 0.05) * 1.5;
+
+    ctx.fillStyle = fill < 0.25 ? 'rgba(255, 130, 107, 0.5)' : 'rgba(107, 228, 255, 0.5)';
     ctx.beginPath();
-    ctx.roundRect(3, 18 + wave, w - 6, h - 21 - wave, 5);
+    ctx.roundRect(3, liquidTop + wave, w - 6, Math.max(2, liquidH - wave), 4);
     ctx.fill();
+
+    // Brass drip valve at bottom
+    ctx.fillStyle = '#c89b54';
+    ctx.fillRect(w * 0.38, h - 1, w * 0.24, 4);
 
     // Specular highlight
     ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
