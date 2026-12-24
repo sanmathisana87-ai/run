@@ -1,4 +1,5 @@
 import { sound } from './audio.js';
+import { WorkshopEnvironment } from './environment.js';
 import { LEVELS } from './levels.js';
 import { ParticleSystem } from './particles.js';
 import { Player } from './player.js';
@@ -28,6 +29,7 @@ class Game {
     this.globalTime = 0;
 
     this.particles = new ParticleSystem();
+    this.environment = new WorkshopEnvironment();
     this.player = new Player(80, 400);
     this.camera = { x: 0, y: 0 };
 
@@ -137,6 +139,7 @@ class Game {
 
   update(dt) {
     if (this.shakeTime > 0) this.shakeTime -= dt;
+    this.environment.update(dt);
 
     // Clepsydra water-clock countdown
     this.timeLeft -= dt;
@@ -244,23 +247,8 @@ class Game {
   }
 
   render() {
-    // Background
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    bgGrad.addColorStop(0, '#18120e');
-    bgGrad.addColorStop(1, '#261b14');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // Subtle acoustic soundhole in background
-    ctx.save();
-    ctx.strokeStyle = 'rgba(226, 180, 107, 0.06)';
-    ctx.lineWidth = 3;
-    for (let r = 90; r <= 240; r += 50) {
-      ctx.beginPath();
-      ctx.arc(canvas.width * 0.5, canvas.height * 0.55, r + Math.sin(this.globalTime * 1.5) * 4, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.restore();
+    // Atmospheric acoustic workshop backdrop
+    this.environment.drawBackdrop(ctx, canvas.width, canvas.height, this.camera.x, this.globalTime);
 
     ctx.save();
     let sx = 0;
@@ -306,6 +294,13 @@ class Game {
   }
 
   drawLevel() {
+    // Workshop props (benches, glass vessels, brass gates)
+    if (this.level.props) {
+      for (const prop of this.level.props) {
+        this.environment.drawProp(ctx, prop, this.globalTime);
+      }
+    }
+
     // Platforms
     for (const p of this.level.platforms) {
       if (p.type === 'string') {
